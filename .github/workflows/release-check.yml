@@ -1,0 +1,104 @@
+name: Release check
+
+# Reusable: decides whether an application needs a new patch release, for a
+# scheduled workflow in the application (see the README, "Scheduled release").
+# A release is needed when main has changes since the last vX.Y.Z tag (other
+# than Markdown), or when the image of that tag has a fixable HIGH or CRITICAL
+# finding in an OS package (Trivy), which a rebuild of the base can fix. A
+# finding in a library needs a dependency update: Renovate's merge is then the
+# change on main.
+# Output `version`: the next patch version (X.Y.Z+1), or empty for no release.
+# The caller then tests, and calls image-release.yml with that version and
+# `github-release: true`.
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image name without registry, e.g. vitalia.
+        type: string
+        required: true
+    outputs:
+      version:
+        description: Next patch version without the v, or empty.
+        value: ${{ jobs.check.outputs.version }}
+      reason:
+        description: Why a release is needed, or why not.
+        value: ${{ jobs.check.outputs.reason }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Checkout (full history and tags)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Find the last release and the changes since it
+        id: last
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)
+          if [ -z "$last" ]; then
+            echo "::error::no vX.Y.Z tag: make the first release by hand"
+            exit 1
+          fi
+          changes=$(git rev-list --count "$last"..HEAD -- . ':(exclude)*.md')
+          echo "tag=$last" >> "$GITHUB_OUTPUT"
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"
+          echo "last release $last, $changes commit(s) since it outside Markdown"
+
+      - name: Log in to GitHub Container Registry
+        if: steps.last.outputs.changes == '0'
+        uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1  # v3.5.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan the last release image
+        id: scan
+        if: steps.last.outputs.changes == '0'
+        env:
+          IMAGE: ghcr.io/fikua/${{ inputs.image }}
+          TAG: ${{ steps.last.outputs.tag }}
+        run: |
+          ref="$IMAGE:${TAG#v}"
+          docker pull --quiet "$ref"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --quiet --image-src docker --scanners vuln --pkg-types os --severity HIGH,CRITICAL \
+            --ignore-unfixed --format json "$ref" > trivy.json
+          found=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
+          jq -r '.Results[]?.Vulnerabilities[]? | "\(.Severity) \(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' trivy.json
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+
+      - name: Decide
+        id: decide
+        env:
+          TAG: ${{ steps.last.outputs.tag }}
+          CHANGES: ${{ steps.last.outputs.changes }}
+          FOUND: ${{ steps.scan.outputs.found }}
+        run: |
+          if [ "$CHANGES" != 0 ]; then
+            reason="$CHANGES commit(s) on main since $TAG"
+          elif [ "${FOUND:-0}" != 0 ]; then
+            reason="$FOUND fixable HIGH/CRITICAL OS finding(s) in $TAG"
+          else
+            echo "reason=no changes and no fixable findings since $TAG" >> "$GITHUB_OUTPUT"
+            echo "No release: no changes and no fixable findings since $TAG." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<< "${TAG#v}"
+          version="$major.$minor.$((patch + 1))"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "Release $version: $reason." >> "$GITHUB_STEP_SUMMARY"

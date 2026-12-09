@@ -3,6 +3,10 @@ name: Image release
 # Reusable: builds a multi-arch image and pushes it to ghcr.io/fikua/<image>
 # (ADR 0015) and, while the migration lasts, to Docker Hub fikua/<image>.
 # Tags: latest (main and v* tags), sha-<short>, and X.Y.Z on releases.
+# A release is a pushed vX.Y.Z tag, or the `version` input (a scheduled release,
+# see release-check.yml), which builds the current commit as X.Y.Z. The build
+# gets the version as the VERSION build argument either way.
+# Then github-release.yml creates the tag vX.Y.Z and its GitHub release.
 # The caller grants `packages: write`. Deploying is a separate step in
 # fikua-platform-iac.
 on:
@@ -23,6 +27,10 @@ on:
       platforms:
         type: string
         default: linux/amd64,linux/arm64
+      version:
+        description: Release this commit as X.Y.Z (no v). Empty on push and tag builds.
+        type: string
+        default: ''
       dockerhub:
         description: Also push to Docker Hub (needs DOCKER_USERNAME and DOCKER_TOKEN). Ends with ADR 0015 step 7.
         type: boolean
@@ -66,6 +74,18 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
+      - name: Release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="$INPUT_VERSION"
+          if [ -z "$version" ] && [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}"; fi
+          if [ -n "$version" ] && ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version '$version' is not X.Y.Z"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@902fa8ec7d6ecbf8d84d538b9b233a880e428804  # v5.7.0
@@ -75,6 +95,7 @@ jobs:
             name=fikua/${{ inputs.image }},enable=${{ inputs.dockerhub }}
           tags: |
             type=semver,pattern={{version}}
+            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
             type=sha,prefix=sha-,format=short
 
@@ -87,5 +108,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ${{ steps.version.outputs.version && format('VERSION={0}', steps.version.outputs.version) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

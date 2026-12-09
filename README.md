@@ -9,6 +9,8 @@ Shared GitHub Actions workflows for the repositories of the `fikua` organization
 | `node-ci.yml` | `npm ci`, build, tests, extra checks; optional Sonar scan | `SONAR_TOKEN` (with `sonar`) | `contents: read`, `pull-requests: read` |
 | `sonar.yml` | Go tests with coverage + SonarQube Cloud scan | `SONAR_TOKEN` | `contents: read`, `pull-requests: read` |
 | `image-release.yml` | multi-arch image to `ghcr.io/fikua/<image>` (+ Docker Hub `fikua/<image>` while ADR 0015 lasts) | `DOCKER_USERNAME`, `DOCKER_TOKEN` (with `dockerhub`) | `contents: read`, `packages: write` |
+| `release-check.yml` | decides whether a scheduled patch release is needed: changes on `main` since the last `vX.Y.Z`, or fixable HIGH/CRITICAL OS findings in its image (Trivy). Output `version` (empty for none) | — | `contents: read`, `packages: read` |
+| `github-release.yml` | creates the tag `vX.Y.Z` and its GitHub release with generated notes | — | `contents: write` |
 | `codeql.yml` | CodeQL, `security-and-quality` queries (public repositories only) | — | `contents: read`, `security-events: write` |
 | `gitleaks.yml` | secret scan of the whole git history | — | `contents: read` |
 
@@ -131,6 +133,56 @@ updates:
 ### Tests against PostgreSQL
 
 With `postgres: true` the Go jobs start `postgres:17-alpine` and export `TEST_DATABASE_URL` (user, password and database `test`). Tests that need a database read that variable and skip without it.
+
+### Scheduled release
+
+A kept or frozen application releases a patch version on its own each week, when it needs one (fikua-docs `strategy.md`, TO-BE). Renovate in `fikua-platform-iac` then merges the new version, which deploys it, and the deploy checks its health. `.github/workflows/release.yml` in the application:
+
+```yaml
+name: Scheduled release
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    permissions:
+      contents: read
+      packages: read
+    uses: fikua/fikua-ci-workflows/.github/workflows/release-check.yml@<sha>  # v1.4.0
+    with:
+      image: <image>
+
+  test:
+    needs: check
+    if: needs.check.outputs.version != ''
+    uses: fikua/fikua-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.4.0
+
+  image:
+    needs: [check, test]
+    permissions:
+      contents: read
+      packages: write
+    uses: fikua/fikua-ci-workflows/.github/workflows/image-release.yml@<sha>  # v1.4.0
+    with:
+      image: <image>
+      version: ${{ needs.check.outputs.version }}
+      dockerhub: false
+
+  release:
+    needs: [check, image]
+    permissions:
+      contents: write
+    uses: fikua/fikua-ci-workflows/.github/workflows/github-release.yml@<sha>  # v1.4.0
+    with:
+      version: ${{ needs.check.outputs.version }}
+```
+
+The image build gets the version as the `VERSION` build argument, on a scheduled release and on a pushed `vX.Y.Z` tag. An application whose version lives in a file (Gradle, `package.json`) reads it from that argument instead.
 
 ## Versions
 
