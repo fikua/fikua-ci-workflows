@@ -1,0 +1,34 @@
+name: GitHub release
+
+# Reusable: creates the tag vX.Y.Z on the commit of this run and its GitHub
+# release, with notes generated from the merged pull requests. A scheduled
+# release calls it after image-release.yml has pushed the image X.Y.Z. A tag
+# pushed with GITHUB_TOKEN starts no workflow, so nothing builds twice.
+# The caller grants `contents: write`.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: X.Y.Z, without the v.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version '$VERSION' is not X.Y.Z"; exit 1
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --generate-notes
