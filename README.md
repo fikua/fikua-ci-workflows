@@ -13,7 +13,7 @@ Shared GitHub Actions workflows for the repositories of the `fikua` organization
 | `github-release.yml` | creates the tag `vX.Y.Z` and its GitHub release with generated notes | — | `contents: write` |
 | `codeql.yml` | CodeQL, `security-and-quality` queries (public repositories only) | — | `contents: read`, `security-events: write` |
 | `gitleaks.yml` | secret scan of the whole git history | — | `contents: read` |
-| `worker-deploy.yml` | builds a static frontend and publishes it to Cloudflare Workers with `wrangler deploy`; the Worker, its custom domain and its assets are declared in the caller's `wrangler.toml` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `contents: read` |
+| `worker-deploy.yml` | finds the frontends (every folder with a `wrangler.toml`), builds each one by convention and publishes it to Cloudflare Workers with `wrangler deploy`; on a pull request, `wrangler deploy --dry-run` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (not on pull requests) | `contents: read` |
 
 Inputs and their defaults are documented at the top of each workflow.
 
@@ -185,19 +185,22 @@ jobs:
 
 The image build gets the version as the `VERSION` build argument, on a scheduled release and on a pushed `vX.Y.Z` tag. An application whose version lives in a file (Gradle, `package.json`) reads it from that argument instead.
 
-A static frontend on Cloudflare Workers (every frontend on Cloudflare, every backend on the VPS: ADR 0019). The Worker, its custom domain and its assets folder are in the frontend's `wrangler.toml`; the first deploy creates the Worker and attaches the domain:
+The frontends on Cloudflare Workers (every frontend on Cloudflare, every backend on the VPS: ADR 0019). A frontend is a folder with a `wrangler.toml`: the repository root for a repository with one website, `web/<name>` in a monorepo. Its `wrangler.toml` declares the Worker, its custom domain (`custom_domain = true`), `workers_dev = false` and the assets folder; the first deploy creates the Worker and attaches the domain. A folder that is not a frontend has no `wrangler.toml`.
+
+The job is the same in every repository, with no inputs:
 
 ```yaml
-  wallet:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v1.5.0
-    with:
-      working-directory: web/wallet
-      build-command: npm ci && npm run build
+  frontends:
+    uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
+
+- **push**: deploys the frontends with a changed file since the previous push (all of them when that cannot be computed). **workflow_dispatch**: deploys all of them. **pull_request**: `wrangler deploy --dry-run` of the changed ones. Other events: nothing.
+- **Build**, in the frontend's folder: `npm ci` when it has a `package-lock.json`, then `npm run build` when its `package.json` has a `build` script.
+- To deploy only after the tests pass, add `needs: <test job>`.
+- The repository is public: on GitHub Free, organisation secrets do not reach private repositories.
 
 ## Versions
 
