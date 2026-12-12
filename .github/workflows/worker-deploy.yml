@@ -1,0 +1,75 @@
+name: Worker deploy
+
+# Reusable: builds a static frontend and publishes it to Cloudflare Workers
+# with `wrangler deploy` (fikua-docs ADR 0019, amendment 2026-12-12: every
+# frontend on Cloudflare Workers, every backend on the VPS).
+#
+# Everything about the Worker is in the caller's wrangler.toml: its name, its
+# custom domain (routes, custom_domain = true) and the assets folder. The
+# first deploy creates the Worker and attaches the domain; there is nothing to
+# set up in the Cloudflare dashboard.
+#
+# Secrets (organisation secrets of fikua, passed explicitly by the caller):
+#   CLOUDFLARE_API_TOKEN   Account > Workers Scripts > Edit, and
+#                          Zone > Workers Routes > Edit on the zones of the
+#                          custom domains. Nothing else: no VPS, SSH or Access.
+#   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account.
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory with wrangler.toml (and package.json when there is a build).
+        type: string
+        required: true
+      build-command:
+        description: Runs before the deploy, e.g. `npm ci && npm run build`. Empty for a site with no build step.
+        type: string
+        default: ''
+      node-version:
+        type: string
+        default: '24'
+      wrangler-version:
+        description: Exact wrangler version, so a deploy does not change with a new release.
+        type: string
+        default: '4.173.1'
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Fixed name: shows as "<caller job> / wrangler".
+    name: wrangler
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v5.0.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Build
+        if: inputs.build-command != ''
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_VERSION: ${{ inputs.wrangler-version }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: npx --yes "wrangler@${WRANGLER_VERSION}" deploy

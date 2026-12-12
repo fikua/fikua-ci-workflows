@@ -13,6 +13,7 @@ Shared GitHub Actions workflows for the repositories of the `fikua` organization
 | `github-release.yml` | creates the tag `vX.Y.Z` and its GitHub release with generated notes | — | `contents: write` |
 | `codeql.yml` | CodeQL, `security-and-quality` queries (public repositories only) | — | `contents: read`, `security-events: write` |
 | `gitleaks.yml` | secret scan of the whole git history | — | `contents: read` |
+| `worker-deploy.yml` | builds a static frontend and publishes it to Cloudflare Workers with `wrangler deploy`; the Worker, its custom domain and its assets are declared in the caller's `wrangler.toml` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `contents: read` |
 
 Inputs and their defaults are documented at the top of each workflow.
 
@@ -183,6 +184,20 @@ jobs:
 ```
 
 The image build gets the version as the `VERSION` build argument, on a scheduled release and on a pushed `vX.Y.Z` tag. An application whose version lives in a file (Gradle, `package.json`) reads it from that argument instead.
+
+A static frontend on Cloudflare Workers (every frontend on Cloudflare, every backend on the VPS: ADR 0019). The Worker, its custom domain and its assets folder are in the frontend's `wrangler.toml`; the first deploy creates the Worker and attaches the domain:
+
+```yaml
+  wallet:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v1.5.0
+    with:
+      working-directory: web/wallet
+      build-command: npm ci && npm run build
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+```
 
 ## Versions
 
