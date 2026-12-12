@@ -1,4 +1,4 @@
-# fikua-ci-workflows
+# fikua-platform-ci-workflows
 
 Shared GitHub Actions workflows for the repositories of the `fikua` organization. Every repository calls them instead of keeping its own copy, so the repository baseline (ADR 0011) changes in one place. Decision: ADR 0018; both live in `fikua-docs` (private).
 
@@ -19,13 +19,13 @@ Inputs and their defaults are documented at the top of each workflow.
 
 ## Rules for callers
 
-- **Pin by commit SHA**, with the release in a comment: `uses: fikua/fikua-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.1.0`. Dependabot (`github-actions` ecosystem) opens the pull request when a new release appears, so a change reaches every repository as one reviewed PR per repository, never silently.
+- **Pin by commit SHA**, with the release in a comment: `uses: fikua/fikua-platform-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.1.0`. Dependabot (`github-actions` ecosystem) opens the pull request when a new release appears, so a change reaches every repository as one reviewed PR per repository, never silently.
 - **Pass secrets explicitly**, never `secrets: inherit`: each workflow gets only the secrets it uses.
 - The release job `needs` the test job.
 
 ## Examples
 
-Replace `<sha>` with the commit of the latest release (`git ls-remote https://github.com/fikua/fikua-ci-workflows refs/tags/v1.1.0^{}`).
+Replace `<sha>` with the commit of the latest release (`git ls-remote https://github.com/fikua/fikua-platform-ci-workflows refs/tags/v1.1.0^{}`).
 
 A Go service with a database, an image and the analysis — `.github/workflows/ci.yml`:
 
@@ -45,20 +45,20 @@ permissions:
 
 jobs:
   test:
-    uses: fikua/fikua-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.1.0
     with:
       postgres: true
 
   gitleaks:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
-    uses: fikua/fikua-ci-workflows/.github/workflows/gitleaks.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/gitleaks.yml@<sha>  # v1.1.0
 
   sonar:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: read
-    uses: fikua/fikua-ci-workflows/.github/workflows/sonar.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/sonar.yml@<sha>  # v1.1.0
     with:
       postgres: true
     secrets:
@@ -70,7 +70,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: fikua/fikua-ci-workflows/.github/workflows/image-release.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/image-release.yml@<sha>  # v1.1.0
     with:
       image: my-service
     secrets:
@@ -85,7 +85,7 @@ A Java service: the `test` job becomes
     permissions:
       contents: read
       pull-requests: read
-    uses: fikua/fikua-ci-workflows/.github/workflows/java-ci.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/java-ci.yml@<sha>  # v1.1.0
     with:
       sonar: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     secrets:
@@ -115,7 +115,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: fikua/fikua-ci-workflows/.github/workflows/codeql.yml@<sha>  # v1.1.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/codeql.yml@<sha>  # v1.1.0
     with:
       languages: '["go", "actions"]'   # or java-kotlin, javascript-typescript
 ```
@@ -154,21 +154,21 @@ jobs:
     permissions:
       contents: read
       packages: read
-    uses: fikua/fikua-ci-workflows/.github/workflows/release-check.yml@<sha>  # v1.4.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/release-check.yml@<sha>  # v1.4.0
     with:
       image: <image>
 
   test:
     needs: check
     if: needs.check.outputs.version != ''
-    uses: fikua/fikua-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.4.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/go-ci.yml@<sha>  # v1.4.0
 
   image:
     needs: [check, test]
     permissions:
       contents: read
       packages: write
-    uses: fikua/fikua-ci-workflows/.github/workflows/image-release.yml@<sha>  # v1.4.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/image-release.yml@<sha>  # v1.4.0
     with:
       image: <image>
       version: ${{ needs.check.outputs.version }}
@@ -178,7 +178,7 @@ jobs:
     needs: [check, image]
     permissions:
       contents: write
-    uses: fikua/fikua-ci-workflows/.github/workflows/github-release.yml@<sha>  # v1.4.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/github-release.yml@<sha>  # v1.4.0
     with:
       version: ${{ needs.check.outputs.version }}
 ```
@@ -191,7 +191,7 @@ The job is the same in every repository, with no inputs:
 
 ```yaml
   frontends:
-    uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
+    uses: fikua/fikua-platform-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
