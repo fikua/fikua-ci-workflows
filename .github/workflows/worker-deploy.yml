@@ -14,7 +14,7 @@ name: Worker deploy
 # Every caller uses the same job, with no inputs:
 #
 #   frontends:
-#     uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
+#     uses: fikua/fikua-platform-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
 #     secrets:
 #       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 #       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
