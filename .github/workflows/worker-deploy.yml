@@ -27,8 +27,8 @@ name: Worker deploy
 #                     checks the build and wrangler.toml, needs no secret
 #   other events      nothing
 #
-# Build, by convention, in the frontend's folder: `npm ci` when it has a
-# package-lock.json, then `npm run build` when its package.json has a `build`
+# Build, by convention, in the frontend's folder: `npm ci --ignore-scripts`
+# when it has a package-lock.json, then `npm run build` when its package.json has a `build`
 # script. A folder with neither is published as it is.
 #
 # Secrets (organisation secrets of fikua, passed explicitly by the caller;
@@ -155,8 +155,9 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
+          # --ignore-scripts: no dependency runs code at install.
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --ignore-scripts --no-audit --no-fund
           fi
           if [ -f package.json ] && jq -e '.scripts.build' package.json >/dev/null; then
             npm run build
