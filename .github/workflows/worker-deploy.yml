@@ -1,30 +1,47 @@
 name: Worker deploy
 
-# Reusable: builds a static frontend and publishes it to Cloudflare Workers
-# with `wrangler deploy` (fikua-docs ADR 0019, amendment 2026-12-12: every
-# frontend on Cloudflare Workers, every backend on the VPS).
+# Reusable: finds the frontends of the calling repository and publishes each
+# one to Cloudflare Workers with `wrangler deploy` (fikua-docs ADR 0019,
+# amendment 2026-12-12: every frontend on Cloudflare Workers, every backend on
+# the VPS).
 #
-# Everything about the Worker is in the caller's wrangler.toml: its name, its
-# custom domain (routes, custom_domain = true) and the assets folder. The
-# first deploy creates the Worker and attaches the domain; there is nothing to
-# set up in the Cloudflare dashboard.
+# Convention: a frontend is a folder with a wrangler.toml. It is the repository
+# root for a repository with one website, or a folder such as web/<name> in a
+# monorepo. Its wrangler.toml declares everything about the Worker: its name,
+# its custom domain (routes, custom_domain = true), workers_dev = false and the
+# assets folder. A folder that is not a frontend has no wrangler.toml.
 #
-# Secrets (organisation secrets of fikua, passed explicitly by the caller):
+# Every caller uses the same job, with no inputs:
+#
+#   frontends:
+#     uses: fikua/fikua-ci-workflows/.github/workflows/worker-deploy.yml@<sha>  # v2.0.0
+#     secrets:
+#       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+#       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+#
+# What it does depends on the caller's event:
+#   push              deploys the frontends with a changed file since the
+#                     previous push (all of them when that cannot be computed)
+#   workflow_dispatch deploys every frontend
+#   pull_request      `wrangler deploy --dry-run` of the changed frontends:
+#                     checks the build and wrangler.toml, needs no secret
+#   other events      nothing
+#
+# Build, by convention, in the frontend's folder: `npm ci` when it has a
+# package-lock.json, then `npm run build` when its package.json has a `build`
+# script. A folder with neither is published as it is.
+#
+# Secrets (organisation secrets of fikua, passed explicitly by the caller;
+# not needed on pull_request):
 #   CLOUDFLARE_API_TOKEN   Account > Workers Scripts > Edit, and
 #                          Zone > Workers Routes > Edit on the zones of the
 #                          custom domains. Nothing else: no VPS, SSH or Access.
 #   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account.
+# GitHub Free: organisation secrets do not reach private repositories, so a
+# frontend repository is public (fikua recipe).
 on:
   workflow_call:
     inputs:
-      working-directory:
-        description: Directory with wrangler.toml (and package.json when there is a build).
-        type: string
-        required: true
-      build-command:
-        description: Runs before the deploy, e.g. `npm ci && npm run build`. Empty for a site with no build step.
-        type: string
-        default: ''
       node-version:
         type: string
         default: '24'
@@ -34,23 +51,98 @@ on:
         default: '4.173.1'
     secrets:
       CLOUDFLARE_API_TOKEN:
-        required: true
+        required: false
       CLOUDFLARE_ACCOUNT_ID:
-        required: true
+        required: false
 
 permissions:
   contents: read
 
 jobs:
-  deploy:
-    # Fixed name: shows as "<caller job> / wrangler".
-    name: wrangler
+  discover:
+    name: discover
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      frontends: ${{ steps.find.outputs.frontends }}
+      mode: ${{ steps.find.outputs.mode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Find the frontends to publish
+        id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            push)              mode=deploy; base="$PUSH_BEFORE" ;;
+            workflow_dispatch) mode=deploy; base="" ;;
+            pull_request)      mode=dry-run; base="$PR_BASE" ;;
+            *)                 mode=none; base="" ;;
+          esac
+
+          # Every folder with a tracked wrangler.toml, "." for the root.
+          all=$(git ls-files | grep -E '(^|/)wrangler\.toml$' | xargs -r -n1 dirname | sort -u || true)
+
+          # Changed files since the base; empty base or an unknown commit
+          # (first push, force push) means: every frontend.
+          changed=""
+          all_changed=true
+          if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] \
+             && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "$base" "$HEAD")
+            all_changed=false
+          fi
+
+          selected=()
+          if [ "$mode" != none ]; then
+            for dir in $all; do
+              if $all_changed; then
+                selected+=("$dir")
+              elif [ "$dir" = . ]; then
+                [ -n "$changed" ] && selected+=("$dir")
+              elif awk -v p="${dir}/" 'index($0, p) == 1 { found = 1 } END { exit !found }' <<<"$changed"; then
+                selected+=("$dir")
+              fi
+            done
+          fi
+
+          frontends=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -cs 'map(select(. != ""))')
+          echo "Mode: $mode"
+          echo "Frontends in the repository: $(echo "$all" | tr '\n' ' ')"
+          echo "Selected: $frontends"
+          {
+            echo "frontends=$frontends"
+            echo "mode=$mode"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: discover
+    if: needs.discover.outputs.mode != 'none' && needs.discover.outputs.frontends != '[]'
+    # Shows as "<caller job> / publish (<folder>)".
+    name: publish (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: ${{ fromJSON(needs.discover.outputs.frontends) }}
+    # One deploy at a time per Worker folder; a newer push waits.
+    concurrency:
+      group: worker-deploy-${{ github.repository }}-${{ matrix.dir }}-${{ needs.discover.outputs.mode }}
+      cancel-in-progress: false
     defaults:
       run:
-        working-directory: ${{ inputs.working-directory }}
+        working-directory: ${{ matrix.dir }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -61,10 +153,14 @@ jobs:
           node-version: ${{ inputs.node-version }}
 
       - name: Build
-        if: inputs.build-command != ''
-        env:
-          BUILD_COMMAND: ${{ inputs.build-command }}
-        run: bash -euo pipefail -c "$BUILD_COMMAND"
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          fi
+          if [ -f package.json ] && jq -e '.scripts.build' package.json >/dev/null; then
+            npm run build
+          fi
 
       # Installed apart, with lifecycle scripts off (no code runs at install),
       # instead of `npx`, which installs on demand and runs them.
@@ -73,9 +169,22 @@ jobs:
           WRANGLER_VERSION: ${{ inputs.wrangler-version }}
         run: npm install --global --prefix "$RUNNER_TEMP/wrangler" --ignore-scripts --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
 
+      - name: Check (dry run)
+        if: needs.discover.outputs.mode == 'dry-run'
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: '"$RUNNER_TEMP/wrangler/bin/wrangler" deploy --dry-run'
+
       - name: Deploy
+        if: needs.discover.outputs.mode == 'deploy'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: 'false'
-        run: '"$RUNNER_TEMP/wrangler/bin/wrangler" deploy'
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is empty. Give this repository access to the organisation secrets, and make it public: on GitHub Free they do not reach private repositories."
+            exit 1
+          fi
+          "$RUNNER_TEMP/wrangler/bin/wrangler" deploy
