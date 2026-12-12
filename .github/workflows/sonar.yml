@@ -73,7 +73,7 @@ jobs:
         run: go test -p 1 -count=1 -coverpkg="$COVERPKG" -coverprofile=coverage.out -json ./... > test-report.json
 
       - name: SonarQube Cloud scan
-        uses: SonarSource/sonarqube-scan-action@e805d875275f728fac1885b413934be6d7c63f65  # v8.4.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16  # v8.5.1
         with:
           projectBaseDir: ${{ inputs.working-directory }}
         env:
